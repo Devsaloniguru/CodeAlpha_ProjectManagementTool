@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Login — TaskFlow Boards</title>
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <header id="site-header"></header>
+  <main class="container auth-wrap">
+    <div class="panel">
+      <div class="tabs">
+        <button class="tab-btn active" id="tab-login" type="button">Login</button>
+        <button class="tab-btn" id="tab-reg" type="button">Register</button>
+      </div>
+      <form id="login-form" style="display:grid; gap:12px;">
+        <label>Email <input type="email" name="email" required /></label>
+        <label>Password <input type="password" name="password" required /></label>
+        <button class="btn btn-primary btn-block" type="submit">Sign In</button>
+      </form>
+      <form id="reg-form" style="display:none; gap:12px;">
+        <label>Name <input name="name" required /></label>
+        <label>Email <input type="email" name="email" required /></label>
+        <label>Password <input type="password" name="password" minlength="6" required /></label>
+        <button class="btn btn-primary btn-block" type="submit">Create Account</button>
+      </form>
+      <div style="margin-top:16px; padding:12px; border-radius:10px; background:#f0fdfa; font-size:0.84rem;">
+        <strong>Demo Login:</strong> <code>demo@codealpha.tech</code> / <code>Demo@1234</code>
+        <div style="margin-top:8px;"><button class="btn btn-outline btn-sm" id="fill-demo" type="button">Auto-fill Demo</button></div>
+      </div>
+    </div>
+  </main>
+  <script src="/js/api.js"></script>
+  <script>
+    PM.renderNavbar();
+    const tl = document.getElementById('tab-login'), tr = document.getElementById('tab-reg');
+    const fl = document.getElementById('login-form'), fr = document.getElementById('reg-form');
+    tl.onclick = () => { tl.classList.add('active'); tr.classList.remove('active'); fl.style.display='grid'; fr.style.display='none'; };
+    tr.onclick = () => { tr.classList.add('active'); tl.classList.remove('active'); fr.style.display='grid'; fl.style.display='none'; };
+    document.getElementById('fill-demo').onclick = () => { tl.click(); fl.email.value='demo@codealpha.tech'; fl.password.value='Demo@1234'; };
+    fl.onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const { user, token } = await PM.request('/api/auth/login', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(fl).entries())) });
+        PM.setSession(user, token); location.href = '/index.html';
+      } catch (err) { PM.toast(err.message, 'error'); }
+    };
+    fr.onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const { user, token } = await PM.request('/api/auth/register', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(fr).entries())) });
+        PM.setSession(user, token); location.href = '/index.html';
+      } catch (err) { PM.toast(err.message, 'error'); }
+    };
+  </script>
+</body>
+</html>

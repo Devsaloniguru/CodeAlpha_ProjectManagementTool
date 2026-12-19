@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Project Board — TaskFlow Boards</title>
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <header id="site-header"></header>
+
+  <main class="container">
+    <div class="board-top">
+      <div>
+        <a href="/index.html" style="font-size:0.84rem; color:var(--muted);">← All Projects</a>
+        <h1 id="project-name">Loading board...</h1>
+        <p id="project-desc" style="color:var(--muted); font-size:0.9rem;"></p>
+      </div>
+      <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+        <div class="members-row" id="members-row"></div>
+        <button class="btn btn-outline btn-sm" id="add-member-btn">+ Invite Member</button>
+        <button class="btn btn-primary btn-sm" id="new-task-btn">+ New Task</button>
+      </div>
+    </div>
+
+    <div class="kanban-grid" id="kanban-grid"></div>
+  </main>
+
+  <div id="modal-root"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/js/api.js"></script>
+  <script>
+    const projectId = Number(new URLSearchParams(location.search).get('id'));
+    const COLUMNS = [
+      { key: 'todo', title: 'To Do' },
+      { key: 'in_progress', title: 'In Progress' },
+      { key: 'in_review', title: 'In Review' },
+      { key: 'done', title: 'Done' },
+    ];
+    let state = { project: null, members: [], tasks: [] };
+
+    if (PM.requireLogin() && projectId) {
+      PM.renderNavbar();
+      const socket = PM.connectSocket();
+      socket.emit('join:project', projectId);
+      socket.on('task:created', () => loadBoard());
+      socket.on('task:updated', () => loadBoard());
+      socket.on('task:deleted', () => loadBoard());
+      socket.on('member:added', () => { PM.toast('New team member joined!'); loadBoard(); });
+      socket.on('comment:added', ({ task_id }) => {
+        loadBoard();
+        const openTask = document.getElementById('open-task-comments');
+        if (openTask && Number(openTask.dataset.tid) === task_id) loadTaskComments(task_id);
+      });
+      loadBoard();
+    }
+
+    async function loadBoard() {
+      try {
+        state = await PM.request(`/api/projects/${projectId}`);
+        document.title = `${state.project.name} — TaskFlow`;
+        document.getElementById('project-name').textContent = state.project.name;
+        document.getElementById('project-desc').textContent = state.project.description || '';
+        document.getElementById('members-row').innerHTML = state.members
+          .map((m) => `<div class="avatar" style="background:${PM.esc(m.avatar_color)}" title="${PM.esc(m.name)} (${PM.esc(m.email)})">${PM.initials(m.name)}</div>`)
+          .join('');
+        renderColumns();
+      } catch (err) {
+        PM.toast(err.message, 'error');
+      }
+    }
+
+    function renderColumns() {
+      const grid = document.getElementById('kanban-grid');
+      grid.innerHTML = COLUMNS.map((col) => {
+        const items = state.tasks.filter((t) => t.status === col.key);
+        return `
+          <section class="kanban-col" data-col="${col.key}">
+            <div class="col-head">
+              <span>${col.title}</span>
+              <span class="col-count">${items.length}</span>
+            </div>
+            ${items
+              .map(
+                (t) => `
+                <article class="task-card" draggable="true" data-task="${t.id}">
+                  <div class="task-badges">
+                    <span class="pill ${PM.esc(t.priority)}">${PM.esc(t.priority)}</span>
+                    ${t.label ? `<span class="pill label">${PM.esc(t.label)}</span>` : ''}
+                  </div>
+                  <div class="task-title">${PM.esc(t.title)}</div>
+                  <div class="task-foot">
+                    <span>${t.due_date ? `📅 ${PM.esc(t.due_date)}` : ''} &nbsp;💬 ${t.comments_count || 0}</span>
+                    ${t.assignee_name ? `<div class="avatar" style="width:24px;height:24px;font-size:0.66rem;background:${PM.esc(t.assignee_color)}" title="Assigned to ${PM.esc(t.assignee_name)}">${PM.initials(t.assignee_name)}</div>` : ''}
+                  </div>
+                </article>`
+              )
+              .join('')}
+          </section>`;
+      }).join('');
+
+      grid.querySelectorAll('.task-card').forEach((card) => {
+        card.addEventListener('dragstart', (e) => {
+          card.classList.add('dragging');
+          e.dataTransfer.setData('text/plain', card.dataset.task);
+        });
+        card.addEventListener('dragend', () => card.classList.remove('dragging'));
+        card.addEventListener('click', () => openTaskModal(Number(card.dataset.task)));
+      });
+
+      grid.querySelectorAll('.kanban-col').forEach((col) => {
+        col.addEventListener('dragover', (e) => { e.preventDefault(); col.classList.add('drag-over'); });
+        col.addEventListener('dragleave', () => col.classList.remove('drag-over'));
+        col.addEventListener('drop', async (e) => {
+          e.preventDefault();
+          col.classList.remove('drag-over');
+          const taskId = Number(e.dataTransfer.getData('text/plain'));
+          const nextStatus = col.dataset.col;
+          try {
+            await PM.request(`/api/tasks/${taskId}`, { method: 'PUT', body: JSON.stringify({ status: nextStatus }) });
+            loadBoard();
+          } catch (err) { PM.toast(err.message, 'error'); }
+        });
+      });
+    }
+
+    function memberOptions(selectedId) {
+      return `<option value="">Unassigned</option>` + state.members
+        .map((m) => `<option value="${m.id}" ${Number(selectedId) === m.id ? 'selected' : ''}>${PM.esc(m.name)}</option>`)
+        .join('');
+    }
+
+    document.getElementById('new-task-btn').onclick = () => {
+      const m = document.getElementById('modal-root');
+      m.innerHTML = `
+        <div class="modal-backdrop">
+          <div class="modal">
+            <h2 style="margin-bottom:12px;">Create Task</h2>
+            <form id="task-form" style="display:grid; gap:10px;">
+              <label>Title <input name="title" required placeholder="Task title..." /></label>
+              <label>Description <textarea name="description" rows="3"></textarea></label>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                <label>Column <select name="status">${COLUMNS.map((c) => `<option value="${c.key}">${c.title}</option>`).join('')}</select></label>
+                <label>Priority <select name="priority"><option value="medium">Medium</option><option value="high">High</option><option value="low">Low</option></select></label>
+              </div>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                <label>Assignee <select name="assignee_id">${memberOptions('')}</select></label>
+                <label>Due Date <input type="date" name="due_date" /></label>
+              </div>
+              <label>Label <input name="label" placeholder="e.g. Backend, UI, Docs" /></label>
+              <div style="display:flex; gap:10px; justify-content:flex-end;">
+                <button type="button" class="btn btn-outline" id="cancel-m">Cancel</button>
+                <button type="submit" class="btn btn-primary">Create Task</button>
+              </div>
+            </form>
+          </div>
+        </div>`;
+      document.getElementById('cancel-m').onclick = () => (m.innerHTML = '');
+      document.getElementById('task-form').onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await PM.request(`/api/projects/${projectId}/tasks`, {
+            method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())),
+          });
+          m.innerHTML = '';
+          loadBoard();
+        } catch (err) { PM.toast(err.message, 'error'); }
+      };
+    };
+
+    document.getElementById('add-member-btn').onclick = () => {
+      const m = document.getElementById('modal-root');
+      m.innerHTML = `
+        <div class="modal-backdrop">
+          <div class="modal">
+            <h2 style="margin-bottom:10px;">Invite Member</h2>
+            <p style="font-size:0.84rem; color:var(--muted); margin-bottom:12px;">Enter a registered user email (demo teammates: <code>meera@codealpha.tech</code>, <code>kabir@codealpha.tech</code>).</p>
+            <form id="mem-form" style="display:grid; gap:12px;">
+              <label>User Email <input type="email" name="email" required placeholder="teammate@codealpha.tech" /></label>
+              <div style="display:flex; gap:10px; justify-content:flex-end;">
+                <button type="button" class="btn btn-outline" id="cancel-m">Cancel</button>
+                <button type="submit" class="btn btn-primary">Add to Board</button>
+              </div>
+            </form>
+          </div>
+        </div>`;
+      document.getElementById('cancel-m').onclick = () => (m.innerHTML = '');
+      document.getElementById('mem-form').onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await PM.request(`/api/projects/${projectId}/members`, {
+            method: 'POST', body: JSON.stringify({ email: e.target.email.value }),
+          });
+          m.innerHTML = '';
+          PM.toast('Member added!', 'success');
+          loadBoard();
+        } catch (err) { PM.toast(err.message, 'error'); }
+      };
+    };
+
+    async function loadTaskComments(taskId) {
+      const box = document.getElementById('open-task-comments');
+      if (!box) return;
+      const { comments } = await PM.request(`/api/tasks/${taskId}/comments`);
+      box.innerHTML = comments.length
+        ? comments.map((c) => `<div class="comment-item"><strong>${PM.esc(c.author_name)}</strong><div>${PM.esc(c.content)}</div></div>`).join('')
+        : `<p style="font-size:0.84rem; color:var(--muted);">No comments yet. Start the discussion!</p>`;
+    }
+
+    async function openTaskModal(taskId) {
+      const t = state.tasks.find((x) => x.id === taskId);
+      if (!t) return;
+      const m = document.getElementById('modal-root');
+      m.innerHTML = `
+        <div class="modal-backdrop">
+          <div class="modal">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+              <h2>Task Details</h2>
+              <button class="btn btn-outline btn-sm" id="close-m">✕</button>
+            </div>
+            <form id="edit-task-form" style="display:grid; gap:10px;">
+              <label>Title <input name="title" required value="${PM.esc(t.title)}" /></label>
+              <label>Description <textarea name="description" rows="3">${PM.esc(t.description)}</textarea></label>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                <label>Status <select name="status">${COLUMNS.map((c) => `<option value="${c.key}" ${t.status === c.key ? 'selected' : ''}>${c.title}</option>`).join('')}</select></label>
+                <label>Priority <select name="priority"><option value="low" ${t.priority==='low'?'selected':''}>Low</option><option value="medium" ${t.priority==='medium'?'selected':''}>Medium</option><option value="high" ${t.priority==='high'?'selected':''}>High</option></select></label>
+              </div>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                <label>Assignee <select name="assignee_id">${memberOptions(t.assignee_id)}</select></label>
+                <label>Due Date <input type="date" name="due_date" value="${PM.esc(t.due_date || '')}" /></label>
+              </div>
+              <div style="display:flex; justify-content:space-between; gap:10px;">
+                <button type="button" class="btn btn-danger btn-sm" id="del-task-btn">Delete</button>
+                <button type="submit" class="btn btn-primary btn-sm">Save Changes</button>
+              </div>
+            </form>
+            <hr style="margin:16px 0; border:none; border-top:1px solid var(--border);" />
+            <h3>Comments</h3>
+            <div class="comment-list" id="open-task-comments" data-tid="${t.id}"></div>
+            <form id="comment-form" style="display:flex; gap:8px;">
+              <input name="content" required placeholder="Write a comment or update..." />
+              <button class="btn btn-primary btn-sm" type="submit">Send</button>
+            </form>
+          </div>
+        </div>`;
+      document.getElementById('close-m').onclick = () => (m.innerHTML = '');
+      document.getElementById('del-task-btn').onclick = async () => {
+        await PM.request(`/api/tasks/${t.id}`, { method: 'DELETE' });
+        m.innerHTML = '';
+        PM.toast('Task deleted.');
+        loadBoard();
+      };
+      document.getElementById('edit-task-form').onsubmit = async (e) => {
+        e.preventDefault();
+        await PM.request(`/api/tasks/${t.id}`, {
+          method: 'PUT', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())),
+        });
+        m.innerHTML = '';
+        PM.toast('Task updated!', 'success');
+        loadBoard();
+      };
+      document.getElementById('comment-form').onsubmit = async (e) => {
+        e.preventDefault();
+        await PM.request(`/api/tasks/${t.id}/comments`, {
+          method: 'POST', body: JSON.stringify({ content: e.target.content.value }),
+        });
+        e.target.reset();
+        loadTaskComments(t.id);
+        loadBoard();
+      };
+      loadTaskComments(t.id);
+    }
+  </script>
+</body>
+</html>

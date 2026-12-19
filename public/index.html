@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TaskFlow Boards — Project Management Tool</title>
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <header id="site-header"></header>
+
+  <main class="container">
+    <div class="page-head">
+      <div>
+        <h1>Group Projects</h1>
+        <p style="color:var(--muted);">Collaborate on Kanban boards, assign tasks, comment, and receive real-time WebSocket updates.</p>
+      </div>
+      <button class="btn btn-primary" id="new-project-btn">+ New Project</button>
+    </div>
+
+    <div class="projects-grid" id="projects-grid"></div>
+  </main>
+
+  <div id="modal-root"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/js/api.js"></script>
+  <script>
+    if (PM.requireLogin()) {
+      PM.renderNavbar();
+      PM.connectSocket(() => loadProjects());
+      loadProjects();
+    }
+
+    async function loadProjects() {
+      const grid = document.getElementById('projects-grid');
+      const { projects } = await PM.request('/api/projects');
+      if (!projects.length) {
+        grid.innerHTML = `<div class="panel" style="grid-column:1/-1; text-align:center;">No projects yet. Click <strong>+ New Project</strong> to create your first board!</div>`;
+        return;
+      }
+      grid.innerHTML = projects
+        .map((p) => {
+          const pct = p.tasks_count ? Math.round((p.done_count / p.tasks_count) * 100) : 0;
+          return `
+            <a href="/board.html?id=${p.id}" class="project-card" style="border-top-color:${PM.esc(p.accent_color)}">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <h3>${PM.esc(p.name)}</h3>
+                <span class="pill label">${PM.esc(p.role)}</span>
+              </div>
+              <p style="font-size:0.88rem; color:var(--muted); flex:1;">${PM.esc(p.description || 'Collaborative project workspace.')}</p>
+              <div class="progress-bar"><div class="progress-fill" style="width:${pct}%; background:${PM.esc(p.accent_color)}"></div></div>
+              <div style="display:flex; justify-content:space-between; font-size:0.8rem; color:var(--muted);">
+                <span>👥 ${p.members_count} members</span>
+                <span>✅ ${p.done_count}/${p.tasks_count} done (${pct}%)</span>
+              </div>
+            </a>`;
+        })
+        .join('');
+    }
+
+    document.getElementById('new-project-btn').onclick = () => {
+      const m = document.getElementById('modal-root');
+      m.innerHTML = `
+        <div class="modal-backdrop">
+          <div class="modal">
+            <h2 style="margin-bottom:14px;">Create Group Project</h2>
+            <form id="proj-form" style="display:grid; gap:12px;">
+              <label>Project Name <input name="name" required placeholder="e.g. Mobile App Launch" /></label>
+              <label>Description <textarea name="description" rows="3" placeholder="What is your team building?"></textarea></label>
+              <label>Accent Color <input type="color" name="accent_color" value="#0f766e" style="height:40px; padding:4px;" /></label>
+              <div style="display:flex; gap:10px; justify-content:flex-end;">
+                <button type="button" class="btn btn-outline" id="cancel-m">Cancel</button>
+                <button type="submit" class="btn btn-primary">Create Board</button>
+              </div>
+            </form>
+          </div>
+        </div>`;
+      document.getElementById('cancel-m').onclick = () => (m.innerHTML = '');
+      document.getElementById('proj-form').onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const { project } = await PM.request('/api/projects', {
+            method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())),
+          });
+          location.href = `/board.html?id=${project.id}`;
+        } catch (err) { PM.toast(err.message, 'error'); }
+      };
+    };
+  </script>
+</body>
+</html>
